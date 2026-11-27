@@ -12,6 +12,7 @@ import (
 	"whats-gtk/internal/database"
 	"whats-gtk/internal/events"
 	"whats-gtk/internal/media"
+	"whats-gtk/internal/memdiag"
 	"whats-gtk/internal/memreclaim"
 	"whats-gtk/internal/ui"
 
@@ -264,9 +265,12 @@ func (cc *ChatController) HandleChatSelected(jidStr string) {
 		return
 	}
 
+	prevJID := ""
 	if cc.selectedJID != nil {
 		cc.StopTyping(*cc.selectedJID)
+		prevJID = cc.selectedJID.ToNonAD().String()
 	}
+	memdiag.Event("switch " + prevJID + " -> " + cleanJID)
 
 	cc.selectedJID = &jid
 	cc.lastSender = ""
@@ -782,6 +786,7 @@ func (c *ChatController) HandleDetachJID(targetJID types.JID) {
 			}
 			// Free the window's chat view once GTK has destroyed it.
 			memreclaim.Reclaim()
+			memdiag.Event("close detached " + jidStr)
 			return false
 		})
 

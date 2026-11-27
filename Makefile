@@ -4,7 +4,7 @@ MAIN_PACKAGE=./cmd/whats-gtk
 # Use mold linker if available on the host system, otherwise fall back to standard ld
 MOLD_FLAG := $(shell command -v mold >/dev/null 2>&1 && echo "-fuse-ld=mold" || echo "")
 
-.PHONY: all dev run build clean test
+.PHONY: all dev run build clean test memdiag memprobe
 
 # Default rule: fast dev build
 all: dev
@@ -20,6 +20,19 @@ dev:
 # Build dev binary and run immediately
 run: dev
 	./$(BINARY_NAME)
+
+# Run with memory diagnostics: per-chat-switch diffs in the log, `kill -USR1`
+# for a full report in ~/.local/share/whats-gtk/memdiag/. GOBJECT_DEBUG must
+# be set before GLib loads, so it can only come from the environment.
+MEMDIAG_ENV = GOBJECT_DEBUG=instance-count WHATS_GTK_MEMDIAG=1 WHATS_GTK_PPROF=1
+memdiag: dev
+	$(MEMDIAG_ENV) ./$(BINARY_NAME)
+
+# Same, plus an automatic probe that cycles through the 10 most recent chats
+# (MEMPROBE_ROUNDS times) and writes memdiag/probe-report.txt.
+MEMPROBE_ROUNDS ?= 5
+memprobe: dev
+	$(MEMDIAG_ENV) WHATS_GTK_MEMPROBE=$(MEMPROBE_ROUNDS) ./$(BINARY_NAME)
 
 # Fast unit tests (matches CGO flags to reuse build cache and parallelizes execution)
 test:

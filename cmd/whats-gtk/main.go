@@ -18,6 +18,7 @@ import (
 	"whats-gtk/internal/database"
 	"whats-gtk/internal/events"
 	"whats-gtk/internal/logger"
+	"whats-gtk/internal/memdiag"
 	"whats-gtk/internal/notifications"
 	"whats-gtk/internal/paths"
 	"whats-gtk/internal/ui"
@@ -35,6 +36,7 @@ func main() {
 	logFilePath := filepath.Join(paths.DataDir(), "whats-gtk.log")
 	logger.InitGlobalLogger(logFilePath)
 	log.Printf("Starting whats-gtk (logging to %s)...", logFilePath)
+	memdiag.Init(paths.DataDir())
 
 	if addr := os.Getenv("WHATS_GTK_PPROF"); addr != "" {
 		if addr == "1" || addr == "true" {

@@ -71,13 +71,19 @@ func Reclaim() {
 		mu.Lock()
 		scheduled = false
 		mu.Unlock()
-		pending.Store(0)
-
-		for i := 0; i < gcRounds; i++ {
-			runtime.GC()
-			time.Sleep(roundDelay)
-		}
-		debug.FreeOSMemory()
-		trimNativeHeap()
+		ReclaimNow()
 	}()
+}
+
+// ReclaimNow runs a reclaim pass synchronously. It blocks for about
+// gcRounds×roundDelay and must not be called from the GTK main thread (the
+// main loop has to run between rounds).
+func ReclaimNow() {
+	pending.Store(0)
+	for i := 0; i < gcRounds; i++ {
+		runtime.GC()
+		time.Sleep(roundDelay)
+	}
+	debug.FreeOSMemory()
+	trimNativeHeap()
 }

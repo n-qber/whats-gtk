@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 
+	"whats-gtk/internal/memdiag"
+
 	"github.com/diamondburned/gotk4-adwaita/pkg/adw"
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
 	"github.com/diamondburned/gotk4/pkg/glib/v2"
@@ -358,6 +360,8 @@ func newBaseBubble(name string, contentText string, content gtk.Widgetter, isSel
 		progressBar:   progressBar,
 		viewOnceLabel: viewOnceLabel,
 	}
+	memdiag.TrackGo("bubble", bb)
+	memdiag.TrackObject("bubble_box", alignmentBox)
 
 	pinIcon := gtk.NewImageFromIconName("pin-symbolic")
 	pinIcon.AddCSSClass("pin-icon")

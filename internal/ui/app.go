@@ -7,6 +7,7 @@ import (
 	"whats-gtk/internal/events"
 	"whats-gtk/internal/logger"
 	"whats-gtk/internal/media"
+	"whats-gtk/internal/memdiag"
 	"whats-gtk/internal/paths"
 	"whats-gtk/internal/ui/call"
 	"whats-gtk/internal/ui/chat"
@@ -362,6 +363,8 @@ func (a *App) setupSubscriptions() {
 								}
 							}
 
+							memdiag.TrackObject("texture.thumb", texThumb)
+							memdiag.TrackObject("texture.image", texImg)
 							if m.Type == "image" {
 								cv.AddImage(m.ID, m.JID, m.SenderName, m.Content, texImg, texThumb, m.DocumentPath, m.IsFromMe, m.IsContinuation, m.Status, m.TimeString, m.Avatar, m.QuotedMsgID, m.QuotedMsgSender, m.QuotedMsgText, m.MediaWidth, m.MediaHeight)
 							} else if m.Type == "sticker" {
@@ -372,6 +375,7 @@ func (a *App) setupSubscriptions() {
 								if stkrTex == nil {
 									_, stkrTex = loadSticker(m)
 								}
+								memdiag.TrackObject("texture.sticker", stkrTex)
 								cv.AddSticker(m.ID, m.JID, m.SenderName, stickerPath(m), stkrTex, texThumb, m.IsFromMe, m.IsContinuation, m.Status, m.TimeString, m.Avatar, m.QuotedMsgID, m.QuotedMsgSender, m.QuotedMsgText, m.MediaWidth, m.MediaHeight)
 							} else if m.Type == "video" {
 								cv.AddVideo(m.ID, m.JID, m.SenderName, m.Content, texThumb, m.DocumentPath, m.IsFromMe, m.IsContinuation, m.Status, m.TimeString, m.Avatar, m.QuotedMsgID, m.QuotedMsgSender, m.QuotedMsgText, m.MediaWidth, m.MediaHeight)
@@ -498,10 +502,13 @@ func (a *App) setupSubscriptions() {
 							}
 						}
 
+						memdiag.TrackObject("texture.thumb", texThumb)
+						memdiag.TrackObject("texture.image", texImg)
 						if m.Type == "image" {
 							cv.AddImage(m.ID, m.JID, m.SenderName, m.Content, texImg, texThumb, m.DocumentPath, m.IsFromMe, m.IsContinuation, m.Status, m.TimeString, m.Avatar, m.QuotedMsgID, m.QuotedMsgSender, m.QuotedMsgText, m.MediaWidth, m.MediaHeight)
 						} else if m.Type == "sticker" {
 							_, stkrTex := loadSticker(m)
+							memdiag.TrackObject("texture.sticker", stkrTex)
 							cv.AddSticker(m.ID, m.JID, m.SenderName, stickerPath(m), stkrTex, texThumb, m.IsFromMe, m.IsContinuation, m.Status, m.TimeString, m.Avatar, m.QuotedMsgID, m.QuotedMsgSender, m.QuotedMsgText, m.MediaWidth, m.MediaHeight)
 						} else if m.Type == "video" {
 							cv.AddVideo(m.ID, m.JID, m.SenderName, m.Content, texThumb, m.DocumentPath, m.IsFromMe, m.IsContinuation, m.Status, m.TimeString, m.Avatar, m.QuotedMsgID, m.QuotedMsgSender, m.QuotedMsgText, m.MediaWidth, m.MediaHeight)

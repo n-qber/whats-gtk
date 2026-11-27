@@ -5,6 +5,8 @@ package media
 import (
 	"os"
 
+	"whats-gtk/internal/memdiag"
+
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
 	"github.com/diamondburned/gotk4/pkg/gdkpixbuf/v2"
 )
@@ -49,7 +51,9 @@ func TextureFromBytesAtSize(data []byte, maxW, maxH int) *gdk.Texture {
 	if pb == nil {
 		return nil
 	}
-	return gdk.NewTextureForPixbuf(pb)
+	tex := gdk.NewTextureForPixbuf(pb)
+	memdiag.TrackObject("texture.media", tex)
+	return tex
 }
 
 // FitLoaderSize makes loader decode at a size that fits within maxW×maxH while

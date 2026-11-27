@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"whats-gtk/internal/memdiag"
 	"whats-gtk/internal/memreclaim"
 	"whats-gtk/internal/ui/chat/bubbles"
 
@@ -1122,6 +1123,7 @@ func (ml *MessageList) RemoveMessage(id string) {
 
 func (ml *MessageList) addBubble(id string, b bubbles.Bubble, isCont bool) {
 	row := gtk.NewListBoxRow()
+	memdiag.TrackObject("message_row", row)
 	row.SetFocusable(false)
 	row.AddCSSClass("message-row")
 	if isCont {

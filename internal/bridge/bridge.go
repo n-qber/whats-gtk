@@ -150,6 +150,7 @@ func NewBridge(b *backend.Backend, a *ui.App, db *database.AppDB, ctx context.Co
 	br.registerDefaultHooks()
 	br.setupUIHandlers()
 	br.setupServiceHandlers()
+	br.setupMemDiag()
 
 	return br
 }
