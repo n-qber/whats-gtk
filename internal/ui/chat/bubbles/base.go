@@ -4,11 +4,11 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/diamondburned/gotk4-adwaita/pkg/adw"
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
 	"github.com/diamondburned/gotk4/pkg/glib/v2"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
 	"github.com/diamondburned/gotk4/pkg/pango"
-	"github.com/diamondburned/gotk4-adwaita/pkg/adw"
 )
 
 type Bubble interface {
@@ -38,43 +38,59 @@ type Bubble interface {
 	SetOnBubbleClick(f func())
 }
 
+// MediaBubble is implemented by bubbles that hold an expensive decoded media
+// texture which can be dropped while scrolled off-screen and lazily rebuilt.
+type MediaBubble interface {
+	Bubble
+	// ReleaseTexture frees the large decoded texture, keeping only cheap
+	// fallbacks (thumbnail/placeholder) so layout stays stable.
+	ReleaseTexture()
+	// ReloadTexture re-decodes and shows the media if it was released.
+	ReloadTexture()
+}
+
+var (
+	_ MediaBubble = (*ImageBubble)(nil)
+	_ MediaBubble = (*StickerBubble)(nil)
+)
+
 type baseBubble struct {
-	Box            *gtk.Box
-	BubbleBox      *gtk.Box
-	QuotedBox      *gtk.Box
-	ForwardedBox   *gtk.Box
-	QuotedEventBox *gtk.GestureClick
-	StatusLabel    *gtk.Label
-	PinIcon        *gtk.Image
-	AvatarImg      *adw.Avatar
-	ReactionsBox   *gtk.Box
-	ReactionsBtn   *gtk.Button
-	isSelf         bool
-	sender         string
-	content        string
-	quotedID       string
-	onQuotedClick  func(id string)
-	onReplyRequest func()
+	Box               *gtk.Box
+	BubbleBox         *gtk.Box
+	QuotedBox         *gtk.Box
+	ForwardedBox      *gtk.Box
+	QuotedEventBox    *gtk.GestureClick
+	StatusLabel       *gtk.Label
+	PinIcon           *gtk.Image
+	AvatarImg         *adw.Avatar
+	ReactionsBox      *gtk.Box
+	ReactionsBtn      *gtk.Button
+	isSelf            bool
+	sender            string
+	content           string
+	quotedID          string
+	onQuotedClick     func(id string)
+	onReplyRequest    func()
 	onReactionRequest func(emoji string)
 	onMentionClick    func(jid string)
 	onBubbleClick     func()
-	contentWidget  gtk.Widgetter
-	editedLabel    *gtk.Label
-	progressBar    *gtk.ProgressBar
-	progressTick   glib.SourceHandle
-	viewOnceLabel  *gtk.Label
+	contentWidget     gtk.Widgetter
+	editedLabel       *gtk.Label
+	progressBar       *gtk.ProgressBar
+	progressTick      glib.SourceHandle
+	viewOnceLabel     *gtk.Label
 }
 
-func (b *baseBubble) Sender() string   { return b.sender }
-func (b *baseBubble) Content() string  { return b.content }
-func (b *baseBubble) QuotedID() string { return b.quotedID }
-func (b *baseBubble) SetOnQuotedClick(f func(id string)) { b.onQuotedClick = f }
-func (b *baseBubble) SetOnReplyRequest(f func()) { b.onReplyRequest = f }
+func (b *baseBubble) Sender() string                            { return b.sender }
+func (b *baseBubble) Content() string                           { return b.content }
+func (b *baseBubble) QuotedID() string                          { return b.quotedID }
+func (b *baseBubble) SetOnQuotedClick(f func(id string))        { b.onQuotedClick = f }
+func (b *baseBubble) SetOnReplyRequest(f func())                { b.onReplyRequest = f }
 func (b *baseBubble) SetOnReactionRequest(f func(emoji string)) { b.onReactionRequest = f }
-func (b *baseBubble) SetOnMentionClick(f func(jid string)) { b.onMentionClick = f }
-func (b *baseBubble) SetOnBubbleClick(f func()) { b.onBubbleClick = f }
-func (b *baseBubble) IsSelf() bool { return b.isSelf }
-func (b *baseBubble) Widget() gtk.Widgetter { return b.Box }
+func (b *baseBubble) SetOnMentionClick(f func(jid string))      { b.onMentionClick = f }
+func (b *baseBubble) SetOnBubbleClick(f func())                 { b.onBubbleClick = f }
+func (b *baseBubble) IsSelf() bool                              { return b.isSelf }
+func (b *baseBubble) Widget() gtk.Widgetter                     { return b.Box }
 
 func (b *baseBubble) SetContentText(text string) {
 	b.content = text
@@ -134,7 +150,7 @@ func newBaseBubble(name string, contentText string, content gtk.Widgetter, isSel
 		}
 	})
 	alignmentBox.AddController(bClick)
-	
+
 	var avatarImg *adw.Avatar
 	if !isSelf {
 		cleanName := name
@@ -167,13 +183,13 @@ func newBaseBubble(name string, contentText string, content gtk.Widgetter, isSel
 	forwardedBox := gtk.NewBox(gtk.OrientationHorizontal, 4)
 	forwardedBox.AddCSSClass("forwarded-indicator")
 	forwardedBox.Hide()
-	
+
 	forwardedIcon := gtk.NewImageFromIconName("mail-forward-symbolic")
 	forwardedIcon.SetPixelSize(12)
-	
+
 	forwardedLabel := gtk.NewLabel("Encaminhada")
 	forwardedLabel.AddCSSClass("forwarded-label")
-	
+
 	forwardedBox.Append(forwardedIcon)
 	forwardedBox.Append(forwardedLabel)
 	bubbleBox.Append(forwardedBox)
@@ -193,10 +209,10 @@ func newBaseBubble(name string, contentText string, content gtk.Widgetter, isSel
 	quotedBox := gtk.NewBox(gtk.OrientationVertical, 2)
 	quotedBox.SetFocusable(true)
 	quotedBox.Hide()
-	
+
 	click := gtk.NewGestureClick()
 	quotedBox.AddController(click)
-	
+
 	bubbleBox.Append(quotedBox)
 
 	statusBox := gtk.NewBox(gtk.OrientationHorizontal, 4)
@@ -212,7 +228,7 @@ func newBaseBubble(name string, contentText string, content gtk.Widgetter, isSel
 
 	timeLabel := gtk.NewLabel(time)
 	timeLabel.AddCSSClass("message-time")
-	
+
 	viewOnceLabel := gtk.NewLabel("①")
 	viewOnceLabel.AddCSSClass("time") // reuse small text styling
 	viewOnceLabel.Hide()
@@ -229,7 +245,7 @@ func newBaseBubble(name string, contentText string, content gtk.Widgetter, isSel
 
 	isPhoto := contentText == "[Image]" || contentText == "[Video]"
 	isMedia := isPhoto || contentText == "[Audio]" || strings.HasPrefix(contentText, "[File:") || contentText == "[Sticker]"
-	
+
 	if isPhoto {
 		overlay := gtk.NewOverlay()
 		overlay.SetChild(content)
@@ -264,7 +280,7 @@ func newBaseBubble(name string, contentText string, content gtk.Widgetter, isSel
 	reactionsBox.AddCSSClass("reactions-container")
 	reactionsBox.Hide()
 	reactionsBox.SetCanTarget(false)
-	
+
 	finalBox := gtk.NewBox(gtk.OrientationVertical, 0)
 	finalBox.SetFocusable(false)
 	finalBox.Append(bubbleBox)
@@ -279,20 +295,25 @@ func newBaseBubble(name string, contentText string, content gtk.Widgetter, isSel
 	reactionsBtn.SetOpacity(0) // Start hidden via opacity to keep it clickable
 	reactionsBtn.AddCSSClass("message-reactions-btn")
 	reactionsBtn.SetCanTarget(true)
-	
+
 	hover := gtk.NewEventControllerMotion()
 	alignmentBox.AddController(hover)
 
 	popover := gtk.NewPopover()
 	hbox := gtk.NewBox(gtk.OrientationHorizontal, 5)
-	hbox.SetMarginTop(6); hbox.SetMarginBottom(6); hbox.SetMarginStart(6); hbox.SetMarginEnd(6)
-	
+	hbox.SetMarginTop(6)
+	hbox.SetMarginBottom(6)
+	hbox.SetMarginStart(6)
+	hbox.SetMarginEnd(6)
+
 	emojis := []string{"👍", "❤️", "😂", "😮", "😢", "🙏"}
 	for _, e := range emojis {
 		btn := gtk.NewButtonWithLabel(e)
 		btn.SetHasFrame(false)
 		btn.ConnectClicked(func() {
-			if bb != nil && bb.onReactionRequest != nil { bb.onReactionRequest(e) }
+			if bb != nil && bb.onReactionRequest != nil {
+				bb.onReactionRequest(e)
+			}
 			popover.Popdown()
 		})
 		hbox.Append(btn)
@@ -321,20 +342,20 @@ func newBaseBubble(name string, contentText string, content gtk.Widgetter, isSel
 	popover.SetParent(reactionsBtn)
 
 	bb = &baseBubble{
-		Box:          alignmentBox,
-		BubbleBox:    bubbleBox,
-		QuotedBox:    quotedBox,
-		ForwardedBox: forwardedBox,
-		StatusLabel:  statusLabel,
-		AvatarImg:    avatarImg,
-		ReactionsBox: reactionsBox,
-		ReactionsBtn: reactionsBtn,
-		isSelf:       isSelf,
-		sender:       name,
-		content:      contentText,
+		Box:           alignmentBox,
+		BubbleBox:     bubbleBox,
+		QuotedBox:     quotedBox,
+		ForwardedBox:  forwardedBox,
+		StatusLabel:   statusLabel,
+		AvatarImg:     avatarImg,
+		ReactionsBox:  reactionsBox,
+		ReactionsBtn:  reactionsBtn,
+		isSelf:        isSelf,
+		sender:        name,
+		content:       contentText,
 		contentWidget: content,
-		editedLabel:  editedLabel,
-		progressBar:  progressBar,
+		editedLabel:   editedLabel,
+		progressBar:   progressBar,
 		viewOnceLabel: viewOnceLabel,
 	}
 
@@ -345,18 +366,26 @@ func newBaseBubble(name string, contentText string, content gtk.Widgetter, isSel
 	bb.PinIcon = pinIcon
 
 	hover.ConnectEnter(func(x, y float64) { reactionsBtn.SetOpacity(1) })
-	hover.ConnectLeave(func() { if !popover.Visible() { reactionsBtn.SetOpacity(0) } })
+	hover.ConnectLeave(func() {
+		if !popover.Visible() {
+			reactionsBtn.SetOpacity(0)
+		}
+	})
 
 	reactionsBtn.ConnectClicked(func() {
 		popover.Popup()
 	})
 
 	doubleClick.ConnectPressed(func(n int, x, y float64) {
-		if n == 2 && bb.onReplyRequest != nil { bb.onReplyRequest() }
+		if n == 2 && bb.onReplyRequest != nil {
+			bb.onReplyRequest()
+		}
 	})
 
 	click.ConnectPressed(func(n int, x, y float64) {
-		if bb.onQuotedClick != nil && bb.quotedID != "" { bb.onQuotedClick(bb.quotedID) }
+		if bb.onQuotedClick != nil && bb.quotedID != "" {
+			bb.onQuotedClick(bb.quotedID)
+		}
 	})
 
 	if isSelf {
@@ -398,7 +427,9 @@ func (b *baseBubble) SetQuotedMessage(id, sender, content string) {
 
 		for {
 			child := b.QuotedBox.FirstChild()
-			if child == nil { break }
+			if child == nil {
+				break
+			}
 			b.QuotedBox.Remove(child)
 		}
 		b.QuotedBox.AddCSSClass("quoted-message")
@@ -437,7 +468,9 @@ func (b *baseBubble) SetReactions(reactions []string) {
 	glib.IdleAdd(func() {
 		for {
 			child := b.ReactionsBox.FirstChild()
-			if child == nil { break }
+			if child == nil {
+				break
+			}
 			b.ReactionsBox.Remove(child)
 		}
 		if len(reactions) == 0 {
@@ -454,12 +487,14 @@ func (b *baseBubble) SetReactions(reactions []string) {
 }
 
 func (b *baseBubble) UpdateAvatar(tex *gdk.Texture) {
-	if b.AvatarImg != nil && tex != nil { b.AvatarImg.SetCustomImage(tex) }
+	if b.AvatarImg != nil && tex != nil {
+		b.AvatarImg.SetCustomImage(tex)
+	}
 }
 
 func (b *baseBubble) UpdateImage(tex *gdk.Texture, path string) {}
-func (b *baseBubble) UpdateVideo(path string) {}
-func (b *baseBubble) UpdateDocument(path string) {}
+func (b *baseBubble) UpdateVideo(path string)                   {}
+func (b *baseBubble) UpdateDocument(path string)                {}
 
 func (b *baseBubble) SetStatus(status string) {
 	if b.StatusLabel != nil {
@@ -477,7 +512,9 @@ func (b *baseBubble) SetStatus(status string) {
 			b.progressBar.Show()
 			if b.progressTick == 0 {
 				b.progressTick = glib.TimeoutAdd(50, func() bool {
-					if b.progressBar != nil && b.progressBar.Visible() {
+					// Stop once the bubble left the window (chat cleared):
+					// a running timer keeps the whole bubble alive.
+					if b.progressBar != nil && b.progressBar.Visible() && b.progressBar.Root() != nil {
 						b.progressBar.Pulse()
 						return true
 					}
@@ -520,21 +557,32 @@ func (b *baseBubble) SetProgress(fraction float64) {
 
 func getStatusIcon(status string) string {
 	switch status {
-	case "read": return "✓✓"
-	case "delivered": return "✓✓"
-	case "sent": return "✓"
-	case "pending": return "🕒"
-	case "failed": return "⚠️"
-	default: return ""
+	case "read":
+		return "✓✓"
+	case "delivered":
+		return "✓✓"
+	case "sent":
+		return "✓"
+	case "pending":
+		return "🕒"
+	case "failed":
+		return "⚠️"
+	default:
+		return ""
 	}
 }
 
 func applyStatusClass(l *gtk.Label, status string) {
 	switch status {
-	case "read": l.AddCSSClass("receipt-read")
-	case "delivered": l.AddCSSClass("receipt-delivered")
-	case "sent": l.AddCSSClass("receipt-sent")
-	case "pending": l.AddCSSClass("receipt-pending")
-	case "failed": l.AddCSSClass("receipt-failed")
+	case "read":
+		l.AddCSSClass("receipt-read")
+	case "delivered":
+		l.AddCSSClass("receipt-delivered")
+	case "sent":
+		l.AddCSSClass("receipt-sent")
+	case "pending":
+		l.AddCSSClass("receipt-pending")
+	case "failed":
+		l.AddCSSClass("receipt-failed")
 	}
 }

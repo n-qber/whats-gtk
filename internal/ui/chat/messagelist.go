@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"whats-gtk/internal/memreclaim"
 	"whats-gtk/internal/ui/chat/bubbles"
 
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
-	"github.com/diamondburned/gotk4/pkg/gdkpixbuf/v2"
 	"github.com/diamondburned/gotk4/pkg/gio/v2"
 	"github.com/diamondburned/gotk4/pkg/glib/v2"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
@@ -40,6 +40,7 @@ type MessageList struct {
 	IsLoadingOlder          bool
 	NoMoreOlder             bool
 	fillCheckScheduled      bool
+	mediaCheckScheduled     bool
 	IsSearching             bool
 	KeyboardSelectedID      string
 	QuoteJumpStack          []string
@@ -176,6 +177,7 @@ func NewMessageList() *MessageList {
 			ml.SetLoadingOlder(true)
 			ml.OnLoadOlder()
 		}
+		ml.scheduleMediaVisibilityCheck()
 	})
 
 	// When the conversation does not fill the viewport there is nothing to
@@ -183,6 +185,15 @@ func NewMessageList() *MessageList {
 	// the content height changes (e.g. window resize, first allocation).
 	ml.ScrolledWindow.VAdjustment().ConnectChanged(func() {
 		ml.MaybeLoadOlder()
+		ml.scheduleMediaVisibilityCheck()
+	})
+
+	// Media bubbles release their textures on unmap (e.g. the chat view is
+	// hidden or a detached window closes). Reload the visible ones once the
+	// list is shown again. Bubbles don't reload on their own map signal,
+	// because ListBox maps every row, including those far off-screen.
+	ml.ListBox.ConnectMap(func() {
+		ml.scheduleMediaVisibilityCheck()
 	})
 
 	return ml
@@ -239,6 +250,63 @@ func (ml *MessageList) scheduleFillCheck() {
 	})
 }
 
+// scheduleMediaVisibilityCheck debounces a pass that releases decoded media
+// textures for rows far outside the viewport and reloads those near it.
+func (ml *MessageList) scheduleMediaVisibilityCheck() {
+	if ml.mediaCheckScheduled {
+		return
+	}
+	ml.mediaCheckScheduled = true
+	glib.TimeoutAdd(120, func() bool {
+		ml.mediaCheckScheduled = false
+		ml.updateVisibleMedia()
+		return false
+	})
+}
+
+// updateVisibleMedia walks the rows in layout order and keeps only media
+// textures within one extra screenful of the viewport. This bounds native
+// texture memory for long chats without dropping every image at once.
+func (ml *MessageList) updateVisibleMedia() {
+	adj := ml.ScrolledWindow.VAdjustment()
+	page := adj.PageSize()
+	if page <= 0 {
+		return
+	}
+
+	top := adj.Value()
+	// Preload/release margin: one viewport above and below the visible area.
+	lo := top - page
+	hi := top + page + page
+
+	var y float64
+	var child gtk.Widgetter = ml.ListBox.FirstChild()
+	for child != nil {
+		row, ok := child.(*gtk.ListBoxRow)
+		if !ok {
+			break
+		}
+
+		h := float64(row.AllocatedHeight())
+		if h > 0 {
+			if id, exists := ml.RowToMessageID[row]; exists && id != "" {
+				if bubble, exists := ml.MessageRows[id]; exists {
+					if mb, isMedia := bubble.(bubbles.MediaBubble); isMedia {
+						visible := y+h >= lo && y <= hi
+						if visible {
+							mb.ReloadTexture()
+						} else {
+							mb.ReleaseTexture()
+						}
+					}
+				}
+			}
+		}
+		y += h
+		child = row.NextSibling()
+	}
+}
+
 func (ml *MessageList) SetPinnedMessage(content string) {
 	if content == "" {
 		ml.PinnedMessageBar.Hide()
@@ -270,6 +338,11 @@ func (ml *MessageList) Clear() {
 
 	ml.NoMoreOlder = false
 	ml.SetLoadingOlder(false)
+
+	// The removed rows (widgets, textures, pixbufs) are only freed once Go's
+	// GC finalizes their gotk4 wrappers. The Go heap barely grows from GTK
+	// objects, so make sure that happens now rather than minutes later.
+	memreclaim.Reclaim()
 }
 
 func (ml *MessageList) ScrollToBottom() {
@@ -800,7 +873,7 @@ func (ml *MessageList) showContextMenu(id string, b bubbles.Bubble) {
 		})
 	})
 	box := gtk.NewBox(gtk.OrientationVertical, 0)
-	
+
 	// 1. Reply button
 	replyBtn := gtk.NewButtonWithLabel("Responder")
 	replyBtn.SetHasFrame(false)
@@ -1105,6 +1178,7 @@ func (ml *MessageList) addBubble(id string, b bubbles.Bubble, isCont bool) {
 	}
 
 	ml.scheduleFillCheck()
+	ml.scheduleMediaVisibilityCheck()
 }
 
 func (ml *MessageList) registerBubble(id, jid string, bubble bubbles.Bubble, isCont bool) {
@@ -1114,13 +1188,15 @@ func (ml *MessageList) registerBubble(id, jid string, bubble bubbles.Bubble, isC
 	if jid != "" {
 		ml.BubblesByJID[jid] = append(ml.BubblesByJID[jid], bubble)
 	}
-	
+
 	bubble.SetOnQuotedClick(func(qid string) {
 		ml.ScrollToMessage(qid)
 	})
 	bubble.SetOnReplyRequest(func() {
 		sender := bubble.Sender()
-		if sender == "" { sender = "Unknown" }
+		if sender == "" {
+			sender = "Unknown"
+		}
 		if ml.OnReplyRequest != nil {
 			ml.OnReplyRequest(id, sender, bubble.Content())
 		}
@@ -1173,8 +1249,8 @@ func (ml *MessageList) AddImage(id, jid, name, text string, tex, thumb *gdk.Text
 	}
 }
 
-func (ml *MessageList) AddSticker(id, jid, name string, anim *gdkpixbuf.PixbufAnimation, tex, thumb *gdk.Texture, isSelf, isCont bool, status, tStr string, av *gdk.Texture, qID, qSender, qContent string, w, h int) {
-	bubble, err := bubbles.NewStickerBubble(name, anim, tex, thumb, isSelf, status, tStr, av, w, h)
+func (ml *MessageList) AddSticker(id, jid, name, path string, tex, thumb *gdk.Texture, isSelf, isCont bool, status, tStr string, av *gdk.Texture, qID, qSender, qContent string, w, h int) {
+	bubble, err := bubbles.NewStickerBubble(name, tex, thumb, isSelf, status, tStr, av, w, h, path)
 	if err == nil {
 		bubble.OnDownloadRequest = func() {
 			if ml.OnDownloadMedia != nil {
@@ -1326,17 +1402,26 @@ func (ml *MessageList) UpdateMessageForwarded(id string, forwarded bool) {
 	}
 }
 
-func (ml *MessageList) UpdateMessageSticker(id string, anim *gdkpixbuf.PixbufAnimation, tex *gdk.Texture, path string) {
+func (ml *MessageList) UpdateMessageSticker(id, path string) {
 	if bubble, exists := ml.MessageRows[id]; exists {
 		if sb, ok := bubble.(*bubbles.StickerBubble); ok {
-			sb.UpdateStickerImage(anim, tex, path)
+			sb.UpdateStickerImage(nil, path)
+			// The download may have finished for a sticker far off-screen;
+			// let the visibility pass release it again if so.
+			ml.scheduleMediaVisibilityCheck()
 		}
 	}
 }
 
 func (ml *MessageList) UpdateMessageImage(id string, tex *gdk.Texture, path string) {
 	if bubble, exists := ml.MessageRows[id]; exists {
-		glib.IdleAdd(func() { bubble.UpdateImage(tex, path) })
+		glib.IdleAdd(func() {
+			bubble.UpdateImage(tex, path)
+			// A download may complete for a message that is scrolled far
+			// off-screen; release its texture right away instead of holding
+			// it until the next scroll event.
+			ml.scheduleMediaVisibilityCheck()
+		})
 	}
 }
 

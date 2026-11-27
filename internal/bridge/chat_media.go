@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"whats-gtk/internal/database"
+	"whats-gtk/internal/media"
 	"whats-gtk/internal/paths"
 
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
@@ -132,11 +133,7 @@ func (cc *ChatController) HandleSendFile(targetJID types.JID, path string, capti
 			jidStr := targetJID.ToNonAD().String()
 			switch msgType {
 			case "image":
-				pixbuf, _ := gdkpixbuf.NewPixbufFromFileAtSize(path, 400, 400)
-				var tex *gdk.Texture
-				if pixbuf != nil {
-					tex = gdk.NewTextureForPixbuf(pixbuf)
-				}
+				tex := media.LoadTextureAtSize(path, media.MaxDisplaySize, media.MaxDisplaySize)
 				cv.AddImage(tempID, jidStr, "", caption, tex, nil, path, true, false, "pending", now, nil, "", "", "", 0, 0)
 			case "document":
 				cv.AddDocument(tempID, jidStr, "", filename, nil, true, false, "pending", now, nil, "", "", "")
@@ -304,7 +301,7 @@ func (cc *ChatController) HandleSendSticker(targetJID types.JID, item database.S
 
 	glib.IdleAdd(func() {
 		if cv := cc.App.GetChatViewForJID(jidStr); cv != nil {
-			cv.AddSticker(tempID, jidStr, "", anim, tex, nil, true, false, "pending", now, nil, "", "", "", w, h)
+			cv.AddSticker(tempID, jidStr, "", item.FilePath, tex, nil, true, false, "pending", now, nil, "", "", "", w, h)
 			cv.ScrollToBottom()
 		}
 	})

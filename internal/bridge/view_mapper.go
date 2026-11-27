@@ -14,7 +14,6 @@ import (
 	"whats-gtk/internal/paths"
 
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
-	"github.com/diamondburned/gotk4/pkg/gdkpixbuf/v2"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -145,10 +144,7 @@ func (vm *ViewMapper) MapMessage(m database.Message, sName, tStr string, av *gdk
 			if _, err := os.Stat(filePath); err == nil {
 				uiMsg.DocumentPath = filePath
 				if m.Type == "sticker" {
-					anim, _ := gdkpixbuf.NewPixbufAnimationFromFile(filePath)
-					if anim != nil && !anim.IsStaticImage() {
-						uiMsg.StickerAnim = anim
-					}
+					// Do NOT load animation here - defer to bubble when visible
 					uiMsg.Content = filePath
 				}
 			}

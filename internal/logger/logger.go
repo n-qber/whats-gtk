@@ -5,7 +5,6 @@ import (
 	"io"
 	"log"
 	"os"
-	"runtime"
 	"sync"
 	"time"
 
@@ -144,21 +143,7 @@ func GetBuffer() *RingBuffer {
 }
 
 func startMemoryMonitor(rb *RingBuffer) {
-	ticker := time.NewTicker(60 * time.Second)
-	defer ticker.Stop()
-
-	for range ticker.C {
-		var m runtime.MemStats
-		runtime.ReadMemStats(&m)
-
-		allocMB := float64(m.Alloc) / 1024 / 1024
-		sysMB := float64(m.Sys) / 1024 / 1024
-		goroutines := runtime.NumGoroutine()
-
-		msg := fmt.Sprintf("[Diagnóstico/Memória] Alloc: %.1f MB | Sys: %.1f MB | Goroutines: %d | NumGC: %d",
-			allocMB, sysMB, goroutines, m.NumGC)
-		log.Println(msg)
-	}
+	StartEnhancedMemoryMonitor(rb)
 }
 
 // waLoggerWrapper implements waLog.Logger backed by our RingBuffer and standard log.

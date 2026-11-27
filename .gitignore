@@ -12,7 +12,7 @@ corrupted_backup_*/
 .stfolder/
 
 # Local media
-media/
+/media/
 
 # OS generated files
 .DS_Store

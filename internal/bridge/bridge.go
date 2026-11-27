@@ -9,6 +9,7 @@ import (
 	"whats-gtk/internal/core"
 	"whats-gtk/internal/database"
 	"whats-gtk/internal/events"
+	"whats-gtk/internal/media"
 	"whats-gtk/internal/notifications"
 	"whats-gtk/internal/paths"
 	"whats-gtk/internal/ui"
@@ -17,7 +18,6 @@ import (
 	"whats-gtk/internal/ui/sidebar"
 
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
-	"github.com/diamondburned/gotk4/pkg/gdkpixbuf/v2"
 	"github.com/diamondburned/gotk4/pkg/glib/v2"
 	"go.mau.fi/whatsmeow/types"
 	meowEvents "go.mau.fi/whatsmeow/types/events"
@@ -845,23 +845,19 @@ func (br *Bridge) setupServiceHandlers() {
 					return
 				}
 				if task.MsgType == "sticker" {
-					var anim *gdkpixbuf.PixbufAnimation
-					var tex *gdk.Texture
-
-					anim, _ = gdkpixbuf.NewPixbufAnimationFromFile(path)
-					if anim != nil && anim.IsStaticImage() {
-						tex = gdk.NewTextureForPixbuf(anim.StaticImage())
-						anim = nil
-					}
-					cv.UpdateMessageSticker(task.ID, anim, tex, path)
+					// Don't decode here: the bubble loads the (possibly
+					// animated) sticker from the path at display size, and
+					// only while it is on screen.
+					cv.UpdateMessageSticker(task.ID, path)
 					return
 				}
 
-				pixbuf, _ := gdkpixbuf.NewPixbufFromFile(path)
-				if pixbuf == nil {
+				// Decode at display size instead of full resolution; a single
+				// 12MP photo would otherwise allocate ~48 MB.
+				tex := media.LoadTextureAtSize(path, media.MaxDisplaySize, media.MaxDisplaySize)
+				if tex == nil {
 					return
 				}
-				tex := gdk.NewTextureForPixbuf(pixbuf)
 
 				cv.UpdateMessageImage(task.ID, tex, path)
 			}

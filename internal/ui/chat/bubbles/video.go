@@ -202,7 +202,9 @@ func NewVideoBubble(name, text string, thumb *gdk.Texture, path string, isSelf b
 func (vb *VideoBubble) startPulsing() {
 	if vb.progressTick == 0 {
 		vb.progressTick = glib.TimeoutAdd(50, func() bool {
-			if vb.loadingBar != nil && vb.loadingBar.Visible() {
+			// Stop once the bubble left the window (chat cleared): a running
+			// timer keeps the whole bubble alive.
+			if vb.loadingBar != nil && vb.loadingBar.Visible() && vb.loadingBar.Root() != nil {
 				vb.loadingBar.Pulse()
 				return true
 			}

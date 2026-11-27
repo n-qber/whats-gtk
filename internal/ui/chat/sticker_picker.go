@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"time"
 	"whats-gtk/internal/database"
+	"whats-gtk/internal/logger"
 
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
 	"github.com/diamondburned/gotk4/pkg/gdkpixbuf/v2"
@@ -16,21 +17,21 @@ import (
 
 // StickerPicker represents a popover containing favorited, recent, and custom stickers.
 type StickerPicker struct {
-	Popover       *gtk.Popover
-	Stack         *gtk.Stack
-	FavFlowBox    *gtk.FlowBox
-	RecFlowBox    *gtk.FlowBox
-	FavEmptyBox   *gtk.Box
-	RecEmptyBox   *gtk.Box
+	Popover     *gtk.Popover
+	Stack       *gtk.Stack
+	FavFlowBox  *gtk.FlowBox
+	RecFlowBox  *gtk.FlowBox
+	FavEmptyBox *gtk.Box
+	RecEmptyBox *gtk.Box
 
-	OnSelectSticker    func(item database.StickerItem)
-	OnSendStickerFile  func(filePath string)
-	OnToggleFavorite   func(item database.StickerItem, isFav bool)
-	OnDeleteHistory    func(id string)
-	OnSyncFavorites    func()
-	IsFavorite         func(id, filePath string) bool
-	LoadFavorites      func() []database.StickerItem
-	LoadHistory        func() []database.StickerItem
+	OnSelectSticker   func(item database.StickerItem)
+	OnSendStickerFile func(filePath string)
+	OnToggleFavorite  func(item database.StickerItem, isFav bool)
+	OnDeleteHistory   func(id string)
+	OnSyncFavorites   func()
+	IsFavorite        func(id, filePath string) bool
+	LoadFavorites     func() []database.StickerItem
+	LoadHistory       func() []database.StickerItem
 
 	ctx          context.Context
 	lastSyncTime time.Time
@@ -164,12 +165,12 @@ func NewStickerPicker(parent gtk.Widgetter, ctx context.Context) *StickerPicker 
 	addCustomBtn.ConnectClicked(func() {
 		dialog := gtk.NewFileDialog()
 		dialog.SetTitle("Select Sticker Image")
-		
+
 		filter := gtk.NewFileFilter()
 		filter.SetName("Sticker Images (*.webp, *.png, *.jpg, *.gif)")
 		filter.AddPixbufFormats()
 		filter.AddMIMEType("image/webp")
-		
+
 		filters := gio.NewListStore(filter.Type())
 		filters.Append(filter.Object)
 		dialog.SetFilters(filters)
@@ -253,45 +254,40 @@ func (sp *StickerPicker) createTile(item database.StickerItem, fromFavoritesTab 
 	pic.SetContentFit(gtk.ContentFitContain)
 	pic.SetSizeRequest(64, 64)
 
-	anim, _ := gdkpixbuf.NewPixbufAnimationFromFile(item.FilePath)
-	if anim != nil && !anim.IsStaticImage() {
-		animIter := anim.Iter(nil)
-		frameCache := make(map[*gdkpixbuf.Pixbuf]*gdk.Texture)
-		if pb := animIter.Pixbuf(); pb != nil {
-			tex := gdk.NewTextureForPixbuf(pb)
-			frameCache[pb] = tex
-			pic.SetPaintable(tex)
-		}
-		pic.AddTickCallback(func(widget gtk.Widgetter, frameClock gdk.FrameClocker) bool {
-			if !pic.Mapped() {
-				return true
-			}
-			if animIter != nil {
-				if animIter.Advance(nil) {
-					if pb := animIter.Pixbuf(); pb != nil {
-						if tex, ok := frameCache[pb]; ok {
-							pic.SetPaintable(tex)
-						} else {
-							tex := gdk.NewTextureForPixbuf(pb)
-							frameCache[pb] = tex
-							pic.SetPaintable(tex)
-						}
-					}
-				}
-				return true
-			}
-			return false
-		})
-	} else {
-		pixbuf, _ := gdkpixbuf.NewPixbufFromFileAtSize(item.FilePath, 64, 64)
-		if pixbuf != nil {
-			pic.SetPaintable(gdk.NewTextureForPixbuf(pixbuf))
-		} else {
-			icon := gtk.NewImageFromIconName("image-missing-symbolic")
-			icon.SetPixelSize(32)
-			btn.SetChild(icon)
-			return btn
-		}
+	// Always load static preview only - no animation in picker
+	loader := gdkpixbuf.NewPixbufLoader()
+	loader.SetSize(64, 64)
+	data, err := os.ReadFile(item.FilePath)
+	if err != nil {
+		icon := gtk.NewImageFromIconName("image-missing-symbolic")
+		icon.SetPixelSize(32)
+		btn.SetChild(icon)
+		return btn
+	}
+	if err := loader.Write(data); err != nil {
+		icon := gtk.NewImageFromIconName("image-missing-symbolic")
+		icon.SetPixelSize(32)
+		btn.SetChild(icon)
+		return btn
+	}
+	if err := loader.Close(); err != nil {
+		icon := gtk.NewImageFromIconName("image-missing-symbolic")
+		icon.SetPixelSize(32)
+		btn.SetChild(icon)
+		return btn
+	}
+	pixbuf := loader.Pixbuf()
+	if pixbuf != nil {
+		tex := gdk.NewTextureForPixbuf(pixbuf)
+		logger.TrackTextureAllocation(logger.TextureSourceStickerPreview, pixbuf.Width(), pixbuf.Height())
+		pic.SetPaintable(tex)
+	}
+
+	if pic.Paintable() == nil {
+		icon := gtk.NewImageFromIconName("image-missing-symbolic")
+		icon.SetPixelSize(32)
+		btn.SetChild(icon)
+		return btn
 	}
 
 	btn.SetChild(pic)
@@ -364,6 +360,9 @@ func (sp *StickerPicker) Popup() {
 
 func (sp *StickerPicker) Popdown() {
 	sp.Popover.Popdown()
+	// Clear flow boxes to release textures when closed
+	clearFlowBox(sp.FavFlowBox)
+	clearFlowBox(sp.RecFlowBox)
 }
 
 func clearFlowBox(fb *gtk.FlowBox) {

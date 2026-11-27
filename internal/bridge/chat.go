@@ -11,11 +11,12 @@ import (
 	"whats-gtk/internal/backend"
 	"whats-gtk/internal/database"
 	"whats-gtk/internal/events"
+	"whats-gtk/internal/media"
+	"whats-gtk/internal/memreclaim"
 	"whats-gtk/internal/ui"
 
 	"github.com/diamondburned/gotk4-adwaita/pkg/adw"
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
-	"github.com/diamondburned/gotk4/pkg/gdkpixbuf/v2"
 	"github.com/diamondburned/gotk4/pkg/glib/v2"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
@@ -658,6 +659,7 @@ func (c *ChatController) HandleDetachJID(targetJID types.JID) {
 				delete(c.App.DetachedWindows, jidStr)
 			}
 			win.Close()
+			memreclaim.Reclaim()
 			if c.App.Sidebar != nil {
 				c.App.Sidebar.SelectChat(jidStr)
 			}
@@ -778,6 +780,8 @@ func (c *ChatController) HandleDetachJID(targetJID types.JID) {
 			if c.App.DetachedWindows != nil {
 				delete(c.App.DetachedWindows, jidStr)
 			}
+			// Free the window's chat view once GTK has destroyed it.
+			memreclaim.Reclaim()
 			return false
 		})
 
@@ -937,9 +941,7 @@ func (cc *ChatController) HandleForwardMessages(targetJIDStrs []string, msgIDs [
 								var texImg, texThumb *gdk.Texture
 								texThumb = bytesToTexture(uiMsg.Thumbnail)
 								if uiMsg.DocumentPath != "" {
-									if pixbuf, _ := gdkpixbuf.NewPixbufFromFile(uiMsg.DocumentPath); pixbuf != nil {
-										texImg = gdk.NewTextureForPixbuf(pixbuf)
-									}
+									texImg = media.LoadTextureAtSize(uiMsg.DocumentPath, media.MaxDisplaySize, media.MaxDisplaySize)
 								}
 								cv.AddImage(uiMsg.ID, uiMsg.JID, uiMsg.SenderName, uiMsg.Content, texImg, texThumb, uiMsg.DocumentPath, uiMsg.IsFromMe, uiMsg.IsContinuation, uiMsg.Status, uiMsg.TimeString, uiMsg.Avatar, "", "", "", uiMsg.MediaWidth, uiMsg.MediaHeight)
 							} else {

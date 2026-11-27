@@ -152,7 +152,11 @@ func (eh *EventHandler) triggerStickerReload() {
 		eh.stickerReloadMutex.Unlock()
 
 		if eh.App.ChatView != nil && eh.App.ChatView.InputBar != nil && eh.App.ChatView.InputBar.StickerPicker != nil {
-			eh.App.ChatView.InputBar.StickerPicker.Reload()
+			picker := eh.App.ChatView.InputBar.StickerPicker
+			// Only reload if popover is currently visible
+			if picker.Popover.IsVisible() {
+				picker.Reload()
+			}
 		}
 		return false
 	})

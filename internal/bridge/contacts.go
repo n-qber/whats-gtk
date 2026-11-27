@@ -13,6 +13,7 @@ import (
 	"time"
 	"whats-gtk/internal/backend"
 	"whats-gtk/internal/database"
+	"whats-gtk/internal/logger"
 	"whats-gtk/internal/paths"
 
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
@@ -23,8 +24,10 @@ import (
 )
 
 type lruItem struct {
-	key   string
-	value *gdk.Texture
+	key    string
+	value  *gdk.Texture
+	width  int
+	height int
 }
 
 // TextureLRU is a bounded in-memory cache with LRU eviction for GDK textures.
@@ -50,20 +53,24 @@ func (l *TextureLRU) Get(key string) (*gdk.Texture, bool) {
 	return nil, false
 }
 
-func (l *TextureLRU) Put(key string, value *gdk.Texture) {
+func (l *TextureLRU) Put(key string, value *gdk.Texture, width, height int) {
 	if elem, ok := l.items[key]; ok {
 		l.order.MoveToFront(elem)
 		elem.Value.(*lruItem).value = value
+		elem.Value.(*lruItem).width = width
+		elem.Value.(*lruItem).height = height
 		return
 	}
 	if l.order.Len() >= l.capacity {
 		back := l.order.Back()
 		if back != nil {
+			item := back.Value.(*lruItem)
+			logger.TrackTextureRelease(logger.TextureSourceAvatar, item.width, item.height)
 			l.order.Remove(back)
-			delete(l.items, back.Value.(*lruItem).key)
+			delete(l.items, item.key)
 		}
 	}
-	elem := l.order.PushFront(&lruItem{key: key, value: value})
+	elem := l.order.PushFront(&lruItem{key: key, value: value, width: width, height: height})
 	l.items[key] = elem
 }
 
@@ -92,7 +99,7 @@ func NewContactService(b *backend.Backend, db *database.AppDB, ctx context.Conte
 		Backend:      b,
 		DB:           db,
 		ctx:          ctx,
-		avatarCache:  NewTextureLRU(1000),
+		avatarCache:  NewTextureLRU(300),
 		avatarQueue:  make(chan string, 500),
 		pendingFetch: make(map[string]bool),
 		failedFetch:  make(map[string]time.Time),
@@ -117,12 +124,12 @@ func (cs *ContactService) avatarWorker() {
 			continue
 		}
 		cs.mutex.Unlock()
-		
+
 		jid, _ := types.ParseJID(jStr)
 		time.Sleep(50 * time.Millisecond)
-		
+
 		info, err := cs.Backend.Client.GetProfilePictureInfo(cs.ctx, jid, &whatsmeow.GetProfilePictureParams{Preview: true})
-		
+
 		cs.mutex.Lock()
 		if err != nil {
 			cs.failedFetch[jStr] = time.Now()
@@ -142,11 +149,12 @@ func (cs *ContactService) avatarWorker() {
 					_ = os.WriteFile(path, data, 0644)
 					cs.DB.SaveContact(database.Contact{JID: jid.ToNonAD().String(), AvatarPath: sql.NullString{String: path, Valid: true}})
 					glib.IdleAdd(func() {
-						pixbuf, _ := gdkpixbuf.NewPixbufFromFile(path)
+						pixbuf, _ := gdkpixbuf.NewPixbufFromFileAtSize(path, 128, 128)
 						if pixbuf != nil {
 							tex := gdk.NewTextureForPixbuf(pixbuf)
+							logger.TrackTextureAllocation(logger.TextureSourceAvatar, pixbuf.Width(), pixbuf.Height())
 							cs.mutex.Lock()
-							cs.avatarCache.Put(jStr, tex)
+							cs.avatarCache.Put(jStr, tex, pixbuf.Width(), pixbuf.Height())
 							cs.mutex.Unlock()
 							if cs.onAvatarSet != nil {
 								cs.onAvatarSet(jStr, tex)
@@ -160,7 +168,7 @@ func (cs *ContactService) avatarWorker() {
 			cs.failedFetch[jStr] = time.Now()
 			cs.mutex.Unlock()
 		}
-		
+
 		cs.mutex.Lock()
 		cs.pendingFetch[jStr] = false
 		cs.mutex.Unlock()
@@ -205,13 +213,11 @@ func (cs *ContactService) GetAvatarNoFetch(j string) *gdk.Texture {
 
 	if avatarPath != "" {
 		if _, err := os.Stat(avatarPath); err == nil {
-			pixbuf, _ := gdkpixbuf.NewPixbufFromFile(avatarPath)
+			pixbuf, _ := gdkpixbuf.NewPixbufFromFileAtSize(avatarPath, 128, 128)
 			if pixbuf != nil {
 				tex := gdk.NewTextureForPixbuf(pixbuf)
-				cs.avatarCache.Put(cleanJ, tex)
-				if cleanJ != j {
-					cs.avatarCache.Put(j, tex)
-				}
+				logger.TrackTextureAllocation(logger.TextureSourceAvatar, pixbuf.Width(), pixbuf.Height())
+				cs.avatarCache.Put(cleanJ, tex, pixbuf.Width(), pixbuf.Height())
 				return tex
 			}
 		}
@@ -426,16 +432,21 @@ func (cs *ContactService) HealContacts(ctx context.Context) {
 	}
 	for i := 0; i < len(contacts); i += 10 {
 		end := i + 10
-		if end > len(contacts) { end = len(contacts) }
+		if end > len(contacts) {
+			end = len(contacts)
+		}
 		batch := contacts[i:end]
 		jids := make([]types.JID, 0)
 		for _, c := range batch {
-			j, _ := types.ParseJID(c.JID); jids = append(jids, j)
+			j, _ := types.ParseJID(c.JID)
+			jids = append(jids, j)
 		}
 		resp, err := cs.Backend.Client.GetUserInfo(cs.ctx, jids)
 		if err == nil {
 			for jid, info := range resp {
-				if !info.LID.IsEmpty() { cs.DB.MergeLID(jid.ToNonAD().String(), info.LID.ToNonAD().String()) }
+				if !info.LID.IsEmpty() {
+					cs.DB.MergeLID(jid.ToNonAD().String(), info.LID.ToNonAD().String())
+				}
 			}
 		}
 		time.Sleep(10 * time.Second)

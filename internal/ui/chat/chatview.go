@@ -10,7 +10,6 @@ import (
 
 	"github.com/diamondburned/gotk4-adwaita/pkg/adw"
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
-	"github.com/diamondburned/gotk4/pkg/gdkpixbuf/v2"
 	"github.com/diamondburned/gotk4/pkg/gio/v2"
 	"github.com/diamondburned/gotk4/pkg/glib/v2"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
@@ -567,8 +566,8 @@ func (cv *ChatView) AddImage(id, jid, name, text string, tex, thumb *gdk.Texture
 	cv.MessageList.AddImage(id, jid, name, text, tex, thumb, path, isSelf, isCont, status, tStr, av, qID, qSender, qContent, w, h)
 }
 
-func (cv *ChatView) AddSticker(id, jid, name string, anim *gdkpixbuf.PixbufAnimation, tex, thumb *gdk.Texture, isSelf, isCont bool, status, tStr string, av *gdk.Texture, qID, qSender, qContent string, w, h int) {
-	cv.MessageList.AddSticker(id, jid, name, anim, tex, thumb, isSelf, isCont, status, tStr, av, qID, qSender, qContent, w, h)
+func (cv *ChatView) AddSticker(id, jid, name, path string, tex, thumb *gdk.Texture, isSelf, isCont bool, status, tStr string, av *gdk.Texture, qID, qSender, qContent string, w, h int) {
+	cv.MessageList.AddSticker(id, jid, name, path, tex, thumb, isSelf, isCont, status, tStr, av, qID, qSender, qContent, w, h)
 }
 
 func (cv *ChatView) AddAudio(id, jid, name string, isSelf, isCont bool, status, tStr string, av *gdk.Texture, qID, qSender, qContent string) {
@@ -616,8 +615,8 @@ func (cv *ChatView) UpdateMessageForwarded(id string, forwarded bool) {
 	cv.MessageList.UpdateMessageForwarded(id, forwarded)
 }
 
-func (cv *ChatView) UpdateMessageSticker(id string, anim *gdkpixbuf.PixbufAnimation, tex *gdk.Texture, path string) {
-	cv.MessageList.UpdateMessageSticker(id, anim, tex, path)
+func (cv *ChatView) UpdateMessageSticker(id, path string) {
+	cv.MessageList.UpdateMessageSticker(id, path)
 }
 
 func (cv *ChatView) UpdateMessageImage(id string, tex *gdk.Texture, path string) {

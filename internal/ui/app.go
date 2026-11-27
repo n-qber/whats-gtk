@@ -6,6 +6,7 @@ import (
 	"whats-gtk/internal/database"
 	"whats-gtk/internal/events"
 	"whats-gtk/internal/logger"
+	"whats-gtk/internal/media"
 	"whats-gtk/internal/paths"
 	"whats-gtk/internal/ui/call"
 	"whats-gtk/internal/ui/chat"
@@ -301,19 +302,15 @@ func (a *App) setupSubscriptions() {
 			if payload, ok := ev.Data.(events.ChatMessagesPayload); ok {
 				// Preload pixbufs in background goroutine so GTK main loop stays responsive
 				preloadedPixbufs := make(map[string]*gdkpixbuf.Pixbuf)
-				preloadedStickerAnims := make(map[string]*gdkpixbuf.PixbufAnimation)
 				preloadedStickerPixbufs := make(map[string]*gdkpixbuf.Pixbuf)
 
 				for _, m := range payload.Messages {
 					if (m.Type == "image" || m.Type == "video") && m.DocumentPath != "" {
-						if pb, _ := gdkpixbuf.NewPixbufFromFileAtSize(m.DocumentPath, 400, 400); pb != nil {
+						if pb, _ := gdkpixbuf.NewPixbufFromFileAtSize(m.DocumentPath, media.MaxDisplaySize, media.MaxDisplaySize); pb != nil {
 							preloadedPixbufs[m.ID] = pb
 						}
 					} else if m.Type == "sticker" {
-						anim, pb := preloadStickerData(m)
-						if anim != nil {
-							preloadedStickerAnims[m.ID] = anim
-						}
+						_, pb := preloadStickerData(m)
 						if pb != nil {
 							preloadedStickerPixbufs[m.ID] = pb
 						}
@@ -360,7 +357,7 @@ func (a *App) setupSubscriptions() {
 							if pb, ok := preloadedPixbufs[m.ID]; ok && pb != nil {
 								texImg = gdk.NewTextureForPixbuf(pb)
 							} else if m.DocumentPath != "" && m.Type != "sticker" {
-								if pixbuf, _ := gdkpixbuf.NewPixbufFromFileAtSize(m.DocumentPath, 400, 400); pixbuf != nil {
+								if pixbuf, _ := gdkpixbuf.NewPixbufFromFileAtSize(m.DocumentPath, media.MaxDisplaySize, media.MaxDisplaySize); pixbuf != nil {
 									texImg = gdk.NewTextureForPixbuf(pixbuf)
 								}
 							}
@@ -368,18 +365,14 @@ func (a *App) setupSubscriptions() {
 							if m.Type == "image" {
 								cv.AddImage(m.ID, m.JID, m.SenderName, m.Content, texImg, texThumb, m.DocumentPath, m.IsFromMe, m.IsContinuation, m.Status, m.TimeString, m.Avatar, m.QuotedMsgID, m.QuotedMsgSender, m.QuotedMsgText, m.MediaWidth, m.MediaHeight)
 							} else if m.Type == "sticker" {
-								var stkrAnim *gdkpixbuf.PixbufAnimation
 								var stkrTex *gdk.Texture
-								if anim, ok := preloadedStickerAnims[m.ID]; ok {
-									stkrAnim = anim
-								}
 								if pb, ok := preloadedStickerPixbufs[m.ID]; ok && pb != nil {
 									stkrTex = gdk.NewTextureForPixbuf(pb)
 								}
-								if stkrAnim == nil && stkrTex == nil {
-									stkrAnim, stkrTex = loadSticker(m)
+								if stkrTex == nil {
+									_, stkrTex = loadSticker(m)
 								}
-								cv.AddSticker(m.ID, m.JID, m.SenderName, stkrAnim, stkrTex, texThumb, m.IsFromMe, m.IsContinuation, m.Status, m.TimeString, m.Avatar, m.QuotedMsgID, m.QuotedMsgSender, m.QuotedMsgText, m.MediaWidth, m.MediaHeight)
+								cv.AddSticker(m.ID, m.JID, m.SenderName, stickerPath(m), stkrTex, texThumb, m.IsFromMe, m.IsContinuation, m.Status, m.TimeString, m.Avatar, m.QuotedMsgID, m.QuotedMsgSender, m.QuotedMsgText, m.MediaWidth, m.MediaHeight)
 							} else if m.Type == "video" {
 								cv.AddVideo(m.ID, m.JID, m.SenderName, m.Content, texThumb, m.DocumentPath, m.IsFromMe, m.IsContinuation, m.Status, m.TimeString, m.Avatar, m.QuotedMsgID, m.QuotedMsgSender, m.QuotedMsgText, m.MediaWidth, m.MediaHeight)
 							}
@@ -499,7 +492,7 @@ func (a *App) setupSubscriptions() {
 						texThumb = bytesToTexture(m.Thumbnail)
 
 						if m.DocumentPath != "" && m.Type != "sticker" {
-							pixbuf, _ := gdkpixbuf.NewPixbufFromFileAtSize(m.DocumentPath, 400, 400)
+							pixbuf, _ := gdkpixbuf.NewPixbufFromFileAtSize(m.DocumentPath, media.MaxDisplaySize, media.MaxDisplaySize)
 							if pixbuf != nil {
 								texImg = gdk.NewTextureForPixbuf(pixbuf)
 							}
@@ -508,8 +501,8 @@ func (a *App) setupSubscriptions() {
 						if m.Type == "image" {
 							cv.AddImage(m.ID, m.JID, m.SenderName, m.Content, texImg, texThumb, m.DocumentPath, m.IsFromMe, m.IsContinuation, m.Status, m.TimeString, m.Avatar, m.QuotedMsgID, m.QuotedMsgSender, m.QuotedMsgText, m.MediaWidth, m.MediaHeight)
 						} else if m.Type == "sticker" {
-							stkrAnim, stkrTex := loadSticker(m)
-							cv.AddSticker(m.ID, m.JID, m.SenderName, stkrAnim, stkrTex, texThumb, m.IsFromMe, m.IsContinuation, m.Status, m.TimeString, m.Avatar, m.QuotedMsgID, m.QuotedMsgSender, m.QuotedMsgText, m.MediaWidth, m.MediaHeight)
+							_, stkrTex := loadSticker(m)
+							cv.AddSticker(m.ID, m.JID, m.SenderName, stickerPath(m), stkrTex, texThumb, m.IsFromMe, m.IsContinuation, m.Status, m.TimeString, m.Avatar, m.QuotedMsgID, m.QuotedMsgSender, m.QuotedMsgText, m.MediaWidth, m.MediaHeight)
 						} else if m.Type == "video" {
 							cv.AddVideo(m.ID, m.JID, m.SenderName, m.Content, texThumb, m.DocumentPath, m.IsFromMe, m.IsContinuation, m.Status, m.TimeString, m.Avatar, m.QuotedMsgID, m.QuotedMsgSender, m.QuotedMsgText, m.MediaWidth, m.MediaHeight)
 						}
@@ -1045,20 +1038,31 @@ func loadSticker(m events.UIMessage) (*gdkpixbuf.PixbufAnimation, *gdk.Texture) 
 		return nil, nil
 	}
 
-	if m.StickerAnim != nil && !m.StickerAnim.IsStaticImage() {
-		return m.StickerAnim, nil
-	}
-
-	anim, _ := gdkpixbuf.NewPixbufAnimationFromFile(stkrPath)
-	if anim != nil && !anim.IsStaticImage() {
-		return anim, nil
-	}
-
+	// Never load animation here - only static preview
+	// Animation will be loaded on-demand in the bubble when visible
 	pixbuf, _ := gdkpixbuf.NewPixbufFromFileAtSize(stkrPath, 160, 160)
 	if pixbuf != nil {
 		return nil, gdk.NewTextureForPixbuf(pixbuf)
 	}
 	return nil, nil
+}
+
+// stickerPath resolves the on-disk location of a sticker's media file so the
+// bubble can lazily (re)load its animation at display size.
+func stickerPath(m events.UIMessage) string {
+	if m.DocumentPath != "" {
+		return m.DocumentPath
+	}
+	if m.Content != "" {
+		if _, err := os.Stat(m.Content); err == nil {
+			return m.Content
+		}
+	}
+	conv := paths.MediaPath(m.ID + ".webp")
+	if _, err := os.Stat(conv); err == nil {
+		return conv
+	}
+	return ""
 }
 
 func preloadStickerData(m events.UIMessage) (*gdkpixbuf.PixbufAnimation, *gdkpixbuf.Pixbuf) {
@@ -1077,13 +1081,7 @@ func preloadStickerData(m events.UIMessage) (*gdkpixbuf.PixbufAnimation, *gdkpix
 	if stkrPath == "" {
 		return nil, nil
 	}
-	if m.StickerAnim != nil && !m.StickerAnim.IsStaticImage() {
-		return m.StickerAnim, nil
-	}
-	anim, _ := gdkpixbuf.NewPixbufAnimationFromFile(stkrPath)
-	if anim != nil && !anim.IsStaticImage() {
-		return anim, nil
-	}
+	// Only static preview for preloading
 	pixbuf, _ := gdkpixbuf.NewPixbufFromFileAtSize(stkrPath, 160, 160)
 	return nil, pixbuf
 }
