@@ -6,12 +6,14 @@ package memdiag
 // #define MEMDIAG_MAX_KINDS 32
 // static gint memdiag_finalized[MEMDIAG_MAX_KINDS];
 //
-// static void memdiag_on_finalize(gpointer data, GObject *where) {
-// 	g_atomic_int_inc(&memdiag_finalized[GPOINTER_TO_UINT(data)]);
+// static void memdiag_on_finalize(gpointer data) {
+// 	g_atomic_int_inc(&memdiag_finalized[GPOINTER_TO_UINT(data) - 1]);
 // }
 //
-// static void memdiag_weak_ref(gpointer obj, guint kind) {
-// 	g_object_weak_ref(G_OBJECT(obj), memdiag_on_finalize, GUINT_TO_POINTER(kind));
+// // Object data is destroyed in finalize, unlike weak refs, which also fire
+// // on (forced) dispose.
+// static void memdiag_track(gpointer obj, guint kind) {
+// 	g_object_set_data_full(G_OBJECT(obj), "memdiag-track", GUINT_TO_POINTER(kind + 1), memdiag_on_finalize);
 // }
 //
 // static gint memdiag_finalized_count(guint kind) {
@@ -32,8 +34,8 @@ import (
 // Live-object tracking that works on any GLib build (GOBJECT_DEBUG
 // instance counts need a GLib built with debug, which Nix's is not).
 //
-// TrackObject counts C GObjects until GLib really finalizes them (weak ref),
-// TrackGo counts Go values until Go's GC finalizes them. Comparing the two for
+// TrackObject counts C GObjects until GLib really finalizes them (object
+// data destroy notify), TrackGo counts Go values until Go's GC frees them. Comparing the two for
 // the same thing tells whether a leak is held from Go (both stay up) or from
 // C (Go side freed, C object alive).
 
@@ -91,11 +93,13 @@ func TrackObject(name string, obj coreglib.Objector) {
 		return
 	}
 	k.created.Add(1)
-	C.memdiag_weak_ref(C.gpointer(unsafe.Pointer(base.Native())), C.guint(k.idx))
+	C.memdiag_track(C.gpointer(unsafe.Pointer(base.Native())), C.guint(k.idx))
 }
 
-// TrackGo counts ptr (a pointer to a heap value without its own finalizer)
-// as live under name until Go's GC finalizes it. No-op unless enabled.
+// TrackGo counts ptr as live under name until Go's GC frees it. It uses
+// runtime.AddCleanup rather than a finalizer: a finalizer would keep any
+// reference cycle through ptr alive forever and cause the leak it measures.
+// No-op unless enabled.
 func TrackGo[T any](name string, ptr *T) {
 	if !enabled || ptr == nil {
 		return
@@ -105,5 +109,5 @@ func TrackGo[T any](name string, ptr *T) {
 		return
 	}
 	k.created.Add(1)
-	runtime.SetFinalizer(ptr, func(*T) { k.freed.Add(1) })
+	runtime.AddCleanup(ptr, func(k *kind) { k.freed.Add(1) }, k)
 }

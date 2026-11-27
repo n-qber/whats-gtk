@@ -17,6 +17,7 @@ import (
 const (
 	probeInterval     = 3 * time.Second
 	probeDefaultDelay = 30 * time.Second
+	probeDrainPasses  = 10
 )
 
 // ProbeRounds returns the number of rounds requested with
@@ -80,6 +81,19 @@ func StartProbe(rounds int, listChats func() []string, open func(jid string)) {
 			}
 			s := settle(fmt.Sprintf("probe round %d", r))
 			log.Printf("[MemDiag] probe %s", memstat.SummaryLine(snaps[len(snaps)-1], s))
+			snaps = append(snaps, s)
+		}
+
+		// Drain: keep reclaiming on the final state. If the live counts keep
+		// dropping, gotk4 just needs more GC cycles than one reclaim gives
+		// (it frees nested objects one level per couple of cycles); if they
+		// stay put, the objects are really retained.
+		for i := 1; i <= probeDrainPasses; i++ {
+			time.Sleep(time.Second)
+			s := settle(fmt.Sprintf("probe drain %d", i))
+			log.Printf("[MemDiag] probe drain %d: RSS %dMB, rows %d, bubble boxes %d, go bubbles %d, thumbs %d",
+				i, s.Rss["total"]/1024, s.Gauges["live.gobj.message_row"], s.Gauges["live.gobj.bubble_box"],
+				s.Gauges["live.go.bubble"], s.Gauges["live.gobj.texture.thumb"])
 			snaps = append(snaps, s)
 		}
 

@@ -57,9 +57,18 @@ type gauge struct {
 }
 
 var (
-	gaugesMu sync.Mutex
-	gauges   []gauge
+	gaugesMu  sync.Mutex
+	gauges    []gauge
+	gaugeSets []func() map[string]int
 )
+
+// RegisterGaugeSet adds a function returning several named gauges at once.
+// It is called from a background goroutine and must do its own locking.
+func RegisterGaugeSet(fn func() map[string]int) {
+	gaugesMu.Lock()
+	gaugeSets = append(gaugeSets, fn)
+	gaugesMu.Unlock()
+}
 
 // RegisterGauge adds a named size reported in every snapshot. fn is called
 // from a background goroutine and must do its own locking.
@@ -242,9 +251,15 @@ func goroutineDump() []byte {
 func readGauges() map[string]int {
 	gaugesMu.Lock()
 	gs := append([]gauge(nil), gauges...)
+	sets := append([]func() map[string]int(nil), gaugeSets...)
 	gaugesMu.Unlock()
 
 	out := make(map[string]int, len(gs))
+	for _, set := range sets {
+		for k, v := range set() {
+			out[k] = v
+		}
+	}
 	var ui []gauge
 	for _, g := range gs {
 		if g.ui {
