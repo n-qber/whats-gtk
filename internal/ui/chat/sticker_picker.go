@@ -7,6 +7,7 @@ import (
 	"time"
 	"whats-gtk/internal/database"
 	"whats-gtk/internal/logger"
+	"whats-gtk/internal/ui/gtkutil"
 
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
 	"github.com/diamondburned/gotk4/pkg/gdkpixbuf/v2"
@@ -45,6 +46,7 @@ func NewStickerPicker(parent gtk.Widgetter, ctx context.Context) *StickerPicker 
 
 	sp.Popover = gtk.NewPopover()
 	sp.Popover.SetParent(parent)
+	gtkutil.UnparentOnDestroy(sp.Popover, parent)
 	sp.Popover.AddCSSClass("sticker-picker-popover")
 
 	container := gtk.NewBox(gtk.OrientationVertical, 6)
@@ -345,8 +347,7 @@ func (sp *StickerPicker) createTile(item database.StickerItem, fromFavoritesTab 
 		}
 
 		tileMenu.SetChild(menuBox)
-		tileMenu.SetParent(btn)
-		tileMenu.Popup()
+		gtkutil.PopupTransient(tileMenu, btn)
 	})
 	btn.AddController(rightClick)
 

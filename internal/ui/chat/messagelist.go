@@ -13,6 +13,7 @@ import (
 	"whats-gtk/internal/memdiag"
 	"whats-gtk/internal/memreclaim"
 	"whats-gtk/internal/ui/chat/bubbles"
+	"whats-gtk/internal/ui/gtkutil"
 
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
 	"github.com/diamondburned/gotk4/pkg/gio/v2"
@@ -333,8 +334,10 @@ func (ml *MessageList) Clear() {
 	ml.QuoteJumpStack = nil
 	ml.PendingKeyboardSelectID = ""
 
-	for ml.ListBox.FirstChild() != nil {
-		ml.ListBox.Remove(ml.ListBox.FirstChild())
+	for child := ml.ListBox.FirstChild(); child != nil; child = ml.ListBox.FirstChild() {
+		ml.ListBox.Remove(child)
+		// Break the closure ↔ widget cycles so the row can actually be freed.
+		gtkutil.SeverTree(child)
 	}
 
 	ml.NoMoreOlder = false
@@ -957,8 +960,7 @@ func (ml *MessageList) showContextMenu(id string, b bubbles.Bubble) {
 			dBox.Append(btn)
 		}
 		durationPopover.SetChild(dBox)
-		durationPopover.SetParent(b.Widget().(gtk.Widgetter))
-		durationPopover.Popup()
+		gtkutil.PopupTransient(durationPopover, b.Widget().(gtk.Widgetter))
 	})
 	box.Append(pinBtn)
 
@@ -1101,19 +1103,18 @@ func (ml *MessageList) showContextMenu(id string, b bubbles.Bubble) {
 		dBox.Append(delMeBtn)
 
 		delPopover.SetChild(dBox)
-		delPopover.SetParent(b.Widget().(gtk.Widgetter))
-		delPopover.Popup()
+		gtkutil.PopupTransient(delPopover, b.Widget().(gtk.Widgetter))
 	})
 	box.Append(delBtn)
 
 	popover.SetChild(box)
-	popover.SetParent(b.Widget().(gtk.Widgetter))
-	popover.Popup()
+	gtkutil.PopupTransient(popover, b.Widget().(gtk.Widgetter))
 }
 
 func (ml *MessageList) RemoveMessage(id string) {
 	if row, exists := ml.MessageListRows[id]; exists && row != nil {
 		ml.ListBox.Remove(row)
+		gtkutil.SeverTree(row)
 		delete(ml.MessageListRows, id)
 		delete(ml.RowToMessageID, row)
 		delete(ml.MessageRows, id)

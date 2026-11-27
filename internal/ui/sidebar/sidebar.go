@@ -6,6 +6,7 @@ import (
 	"time"
 	"whats-gtk/internal/database"
 	"whats-gtk/internal/events"
+	"whats-gtk/internal/ui/gtkutil"
 
 	"github.com/diamondburned/gotk4-adwaita/pkg/adw"
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
@@ -1101,8 +1102,7 @@ func (s *Sidebar) showChatContextMenu(jid string, targetWidget gtk.Widgetter) {
 		}
 
 		mutePopover.SetChild(mBox)
-		mutePopover.SetParent(targetWidget)
-		mutePopover.Popup()
+		gtkutil.PopupTransient(mutePopover, targetWidget)
 	})
 	box.Append(muteBtn)
 
@@ -1143,8 +1143,7 @@ func (s *Sidebar) showChatContextMenu(jid string, targetWidget gtk.Widgetter) {
 	box.Append(clearBtn)
 
 	popover.SetChild(box)
-	popover.SetParent(targetWidget)
-	popover.Popup()
+	gtkutil.PopupTransient(popover, targetWidget)
 }
 
 func (s *Sidebar) showSoftReadPopover(jid string, targetWidget gtk.Widgetter) {
@@ -1162,7 +1161,6 @@ func (s *Sidebar) showSoftReadPopover(jid string, targetWidget gtk.Widgetter) {
 	}
 
 	popover := gtk.NewPopover()
-	popover.SetParent(targetWidget)
 	popover.SetPosition(gtk.PosRight)
 	popover.SetHasArrow(true)
 	popover.SetAutohide(true)
@@ -1320,7 +1318,7 @@ func (s *Sidebar) showSoftReadPopover(jid string, targetWidget gtk.Widgetter) {
 
 	s.activeSoftReadPopover = popover
 	s.activeSoftReadJID = jid
-	popover.Popup()
+	gtkutil.PopupTransient(popover, targetWidget)
 
 	// Scroll to latest message at the bottom
 	glib.IdleAdd(func() {

@@ -662,6 +662,9 @@ func (c *ChatController) HandleDetachJID(targetJID types.JID) {
 			if c.App.DetachedWindows != nil {
 				delete(c.App.DetachedWindows, jidStr)
 			}
+			// Tear down the bubbles explicitly: destroying the window alone
+			// leaves their closure ↔ widget cycles alive.
+			cv.MessageList.Clear()
 			win.Close()
 			memreclaim.Reclaim()
 			if c.App.Sidebar != nil {
@@ -784,8 +787,9 @@ func (c *ChatController) HandleDetachJID(targetJID types.JID) {
 			if c.App.DetachedWindows != nil {
 				delete(c.App.DetachedWindows, jidStr)
 			}
-			// Free the window's chat view once GTK has destroyed it.
-			memreclaim.Reclaim()
+			// Tear down the bubbles explicitly (see reattachFunc); Clear also
+			// schedules the reclaim that frees them.
+			cv.MessageList.Clear()
 			memdiag.Event("close detached " + jidStr)
 			return false
 		})
