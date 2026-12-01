@@ -324,6 +324,7 @@ func (a *App) setupSubscriptions() {
 						return
 					}
 
+					cv.MessageList.Trace("messages loaded: jid=%s append=%v count=%d", payload.JID, payload.Append, len(payload.Messages))
 					if !payload.Append {
 						cv.Clear()
 					} else {
@@ -442,6 +443,7 @@ func (a *App) setupSubscriptions() {
 							newUpper := adj.Upper()
 							diff := newUpper - oldUpper
 							if diff > 0 {
+								cv.MessageList.Trace("prepend: keeping position, +%.0f", diff)
 								adj.SetValue(adj.Value() + diff)
 								cv.SetLoadingOlder(false)
 								return false
@@ -548,7 +550,12 @@ func (a *App) setupSubscriptions() {
 						}
 					}
 
-					cv.ScrollToBottom()
+					// Own messages (e.g. sent from the phone) always jump to the
+					// end. Others are followed only if the view was already at
+					// the bottom, which the message list handles on its own.
+					if m.IsFromMe {
+						cv.ScrollToBottom()
+					}
 				})
 			}
 		}

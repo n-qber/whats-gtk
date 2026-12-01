@@ -3,6 +3,8 @@ package chat
 import (
 	"context"
 	"fmt"
+	"log"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +17,7 @@ import (
 	"whats-gtk/internal/ui/chat/bubbles"
 	"whats-gtk/internal/ui/gtkutil"
 
+	coreglib "github.com/diamondburned/gotk4/pkg/core/glib"
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
 	"github.com/diamondburned/gotk4/pkg/gio/v2"
 	"github.com/diamondburned/gotk4/pkg/glib/v2"
@@ -47,6 +50,22 @@ type MessageList struct {
 	KeyboardSelectedID      string
 	QuoteJumpStack          []string
 	PendingKeyboardSelectID string
+
+	// stickToBottom keeps the view pinned to the newest message while the
+	// content grows (layout, late-loading media). Only the user (or an
+	// explicit jump to a message) releases it; it is restored whenever the
+	// view reaches the bottom again.
+	stickToBottom bool
+	// pressInside, lastUserInput and lastInputKind tell user scrolling
+	// apart from moves GTK makes on its own (focus scrolling, layout),
+	// which must not release the pin.
+	pressInside   bool
+	lastUserInput time.Time
+	lastInputKind string
+	// layoutRepairs counts consecutive frames in which the list was drawn
+	// at a stale scroll position (see checkLayout).
+	layoutRepairs     int
+	layoutRepairFrame int64
 
 	// Selection mode state
 	IsSelectionMode     bool
@@ -87,6 +106,7 @@ func NewMessageList() *MessageList {
 		SelectedIDs:     make(map[string]bool),
 		InsertIndex:     -1,
 		AudioPlayer:     NewAudioPlayer(),
+		stickToBottom:   true,
 	}
 
 	// Pinned Message Bar
@@ -175,7 +195,25 @@ func NewMessageList() *MessageList {
 
 	ml.ScrolledWindow.VAdjustment().ConnectValueChanged(func() {
 		adj := ml.ScrolledWindow.VAdjustment()
+		user := ml.userScrolling()
+		if ml.stickToBottom && !atBottom(adj) && !user {
+			// Moved away from the bottom by something other than the user
+			// (focus scrolling, layout settling): put it back. The nested
+			// value-changed this triggers runs the checks below.
+			ml.Trace("value-changed: moved off bottom without user input, re-pinning")
+			ml.scrollToEnd()
+			return
+		}
+		wasStuck := ml.stickToBottom
+		ml.stickToBottom = atBottom(adj)
+		if wasStuck != ml.stickToBottom {
+			ml.Trace("value-changed: pin %v -> %v (input=%s %dms ago, press=%v)", wasStuck, ml.stickToBottom,
+				ml.lastInputKind, time.Since(ml.lastUserInput).Milliseconds(), ml.pressInside)
+		} else if !ml.stickToBottom && !user {
+			ml.Trace("value-changed: moved while unpinned, no user input")
+		}
 		if len(ml.MessageRows) > 0 && adj.Value() <= 50.0 && !ml.IsSearching && !ml.IsLoadingOlder && !ml.NoMoreOlder && ml.OnLoadOlder != nil {
+			ml.Trace("load older: near top")
 			ml.SetLoadingOlder(true)
 			ml.OnLoadOlder()
 		}
@@ -185,7 +223,15 @@ func NewMessageList() *MessageList {
 	// When the conversation does not fill the viewport there is nothing to
 	// scroll, so value-changed never fires. Re-check whenever the viewport or
 	// the content height changes (e.g. window resize, first allocation).
+	//
+	// The same signal re-pins the view to the bottom whenever the content or
+	// the viewport changes size. It arrives after the viewport has placed the
+	// list, so checkLayout places it again before the frame is drawn.
 	ml.ScrolledWindow.VAdjustment().ConnectChanged(func() {
+		ml.Trace("changed")
+		if ml.stickToBottom {
+			ml.scrollToEnd()
+		}
 		ml.MaybeLoadOlder()
 		ml.scheduleMediaVisibilityCheck()
 	})
@@ -198,7 +244,169 @@ func NewMessageList() *MessageList {
 		ml.scheduleMediaVisibilityCheck()
 	})
 
+	// Watch user input on the scrolled window without consuming it, to know
+	// when a scroll comes from the user. Typed controllers only: gotk4 wraps
+	// the GdkEvent of EventControllerLegacy as a GObject, which it is not,
+	// so that controller can't be used from Go.
+	wheel := gtk.NewEventControllerScroll(gtk.EventControllerScrollVertical)
+	wheel.SetPropagationPhase(gtk.PhaseCapture)
+	wheel.ConnectScroll(func(dx, dy float64) bool {
+		ml.noteUserInput("wheel")
+		return false
+	})
+	ml.ScrolledWindow.AddController(wheel)
+
+	// A press inside the list (scrollbar drag, touch panning). The gesture
+	// ends early when a child such as the scrollbar claims the press, so
+	// the press counts as held for as long as the button stays down (see
+	// userScrolling).
+	drag := gtk.NewGestureDrag()
+	drag.SetPropagationPhase(gtk.PhaseCapture)
+	drag.ConnectDragBegin(func(x, y float64) {
+		ml.pressInside = true
+		ml.noteUserInput("press")
+	})
+	drag.ConnectDragEnd(func(x, y float64) {
+		ml.noteUserInput("press")
+	})
+	ml.ScrolledWindow.AddController(drag)
+
+	keys := gtk.NewEventControllerKey()
+	keys.SetPropagationPhase(gtk.PhaseCapture)
+	keys.ConnectKeyPressed(func(keyval, keycode uint, state gdk.ModifierType) bool {
+		ml.noteUserInput("key")
+		return false
+	})
+	ml.ScrolledWindow.AddController(keys)
+
+	// checkLayout runs after every layout of the window. The frame clock
+	// belongs to the window, so (re)connect whenever the list is realized,
+	// which also covers moving the chat into a detached window.
+	var clock *gdk.FrameClock
+	var layoutHandle coreglib.SignalHandle
+	ml.ScrolledWindow.ConnectRealize(func() {
+		fc := ml.ScrolledWindow.FrameClock()
+		if fc == nil {
+			return
+		}
+		clock = gdk.BaseFrameClock(fc)
+		layoutHandle = clock.ConnectAfter("layout", ml.checkLayout)
+	})
+	ml.ScrolledWindow.ConnectUnrealize(func() {
+		if clock != nil {
+			clock.HandlerDisconnect(layoutHandle)
+			clock = nil
+		}
+	})
+
 	return ml
+}
+
+// checkLayout catches the list being drawn at a stale scroll position.
+//
+// GtkViewport holds back the adjustment's changed signal until it has
+// already placed the list for the frame. When the content grows, the pin
+// (see the changed handler) moves the value to the new bottom only then, and
+// the viewport ignores the request to place the list again because it comes
+// while the viewport is still being allocated. The adjustment then says
+// "bottom" while the list stays where it was, cutting off the newest
+// messages, until something else (typically the user scrolling) makes the
+// viewport lay out again.
+//
+// This runs after GTK's layout and before the frame is drawn. When the list
+// is not where the scroll value says, it asks the viewport to place it
+// again, which GTK does within the same frame.
+func (ml *MessageList) checkLayout() {
+	viewport := ml.ListBox.Parent()
+	if viewport == nil {
+		return
+	}
+	alloc := ml.ListBox.Allocation()
+	value := ml.ScrolledWindow.VAdjustment().Value()
+	// The viewport places the list at -value, truncated to whole pixels.
+	if math.Abs(float64(alloc.Y())+value) < 1 {
+		ml.layoutRepairs = 0
+		return
+	}
+
+	// At most one repair per frame, and give up after a few frames in a
+	// row, so a mismatch that this can't fix never turns into an endless
+	// layout loop.
+	frame := int64(-1)
+	if fc := ml.ScrolledWindow.FrameClock(); fc != nil {
+		frame = gdk.BaseFrameClock(fc).FrameCounter()
+	}
+	if frame == ml.layoutRepairFrame {
+		return
+	}
+	ml.layoutRepairFrame = frame
+	if ml.layoutRepairs >= 3 {
+		if ml.layoutRepairs == 3 {
+			ml.Trace("layout: list still at y=%d, giving up", alloc.Y())
+			ml.layoutRepairs++
+		}
+		return
+	}
+	ml.layoutRepairs++
+	ml.Trace("layout: list at y=%d instead of %.0f, placing it again (repair %d)", alloc.Y(), -value, ml.layoutRepairs)
+	gtk.BaseWidget(viewport).QueueAllocate()
+}
+
+// userInputWindow is how long after the last input event a scroll is still
+// attributed to the user.
+const userInputWindow = 300 * time.Millisecond
+
+func (ml *MessageList) noteUserInput(kind string) {
+	ml.lastUserInput = time.Now()
+	ml.lastInputKind = kind
+}
+
+// userScrolling reports whether the current scroll is likely user-driven.
+func (ml *MessageList) userScrolling() bool {
+	if ml.pressInside {
+		if ml.primaryButtonHeld() {
+			return true
+		}
+		ml.pressInside = false
+	}
+	return time.Since(ml.lastUserInput) < userInputWindow
+}
+
+// primaryButtonHeld reports whether the primary pointer button is down.
+func (ml *MessageList) primaryButtonHeld() bool {
+	native := ml.ScrolledWindow.Native()
+	if native == nil {
+		return false
+	}
+	surface := native.Surface()
+	display := gdk.DisplayGetDefault()
+	if surface == nil || display == nil {
+		return false
+	}
+	seat := display.DefaultSeat()
+	if seat == nil {
+		return false
+	}
+	pointer := gdk.BaseSeat(seat).Pointer()
+	if pointer == nil {
+		return false
+	}
+	_, _, mask, _ := gdk.BaseSurface(surface).DevicePosition(pointer)
+	return mask&gdk.Button1Mask != 0
+}
+
+// resetUserInput forgets input and scroll momentum from the previous chat,
+// so they don't carry over into the one being opened.
+func (ml *MessageList) resetUserInput() {
+	ml.pressInside = false
+	ml.lastUserInput = time.Time{}
+	ml.lastInputKind = ""
+	// Turning kinetic scrolling off cancels a running deceleration, which
+	// would otherwise keep moving the new chat for up to a second or so.
+	if ml.ScrolledWindow.KineticScrolling() {
+		ml.ScrolledWindow.SetKineticScrolling(false)
+		ml.ScrolledWindow.SetKineticScrolling(true)
+	}
 }
 
 func (ml *MessageList) SetLoadingOlder(loading bool) {
@@ -234,18 +442,28 @@ func (ml *MessageList) MaybeLoadOlder() {
 		return
 	}
 
+	ml.Trace("load older: content fits the viewport")
 	ml.SetLoadingOlder(true)
 	ml.OnLoadOlder()
 }
 
-// scheduleFillCheck debounces a viewport-fill check until GTK has laid out the
-// rows that were just added.
+// scheduleFillCheck defers a viewport-fill check until GTK has laid out the
+// rows that were just added. A plain timer is not enough: inserting a large
+// batch can outlast it, and timers run ahead of the frame's layout, so the
+// check would see the stale (often empty) adjustment and needlessly fetch
+// older history. Tick callbacks run once per frame before layout, so the
+// second tick comes after the layout of the frame that followed the insert.
 func (ml *MessageList) scheduleFillCheck() {
 	if ml.fillCheckScheduled {
 		return
 	}
 	ml.fillCheckScheduled = true
-	glib.TimeoutAdd(50, func() bool {
+	ticks := 0
+	ml.ScrolledWindow.AddTickCallback(func(gtk.Widgetter, gdk.FrameClocker) bool {
+		ticks++
+		if ticks < 2 {
+			return true
+		}
 		ml.fillCheckScheduled = false
 		ml.MaybeLoadOlder()
 		return false
@@ -333,6 +551,8 @@ func (ml *MessageList) Clear() {
 	ml.KeyboardSelectedID = ""
 	ml.QuoteJumpStack = nil
 	ml.PendingKeyboardSelectID = ""
+	ml.stickToBottom = true
+	ml.resetUserInput()
 
 	for child := ml.ListBox.FirstChild(); child != nil; child = ml.ListBox.FirstChild() {
 		ml.ListBox.Remove(child)
@@ -349,28 +569,43 @@ func (ml *MessageList) Clear() {
 	memreclaim.Reclaim()
 }
 
-func (ml *MessageList) ScrollToBottom() {
-	attempts := 0
-	var prevUpper float64 = -1
-	var tryScroll func() bool
-	tryScroll = func() bool {
-		attempts++
-		adj := ml.ScrolledWindow.VAdjustment()
-		upper := adj.Upper()
-		pageSize := adj.PageSize()
-		target := upper - pageSize
-		if target < 0 {
-			target = 0
-		}
-		adj.SetValue(target)
+// scrollDebug enables the [scroll] trace (WHATS_GTK_SCROLLDEBUG=1), used to
+// diagnose chats that do not open at the newest message.
+var scrollDebug = os.Getenv("WHATS_GTK_SCROLLDEBUG") == "1"
 
-		if upper != prevUpper && attempts < 5 {
-			prevUpper = upper
-			return true
-		}
-		return false
+// Trace logs a scroll event together with the current adjustment state when
+// WHATS_GTK_SCROLLDEBUG=1.
+func (ml *MessageList) Trace(format string, args ...any) {
+	if !scrollDebug {
+		return
 	}
-	glib.TimeoutAdd(20, tryScroll)
+	adj := ml.ScrolledWindow.VAdjustment()
+	log.Printf("[scroll] %s %s | value=%.0f upper=%.0f page=%.0f bottom=%v pin=%v user=%v rows=%d loading=%v",
+		time.Now().Format("15:04:05.000"), fmt.Sprintf(format, args...),
+		adj.Value(), adj.Upper(), adj.PageSize(), atBottom(adj), ml.stickToBottom,
+		ml.userScrolling(), len(ml.MessageRows), ml.IsLoadingOlder)
+}
+
+// bottomTolerance is how close (in px) to the end the view must be to count
+// as "at the bottom".
+const bottomTolerance = 8.0
+
+func atBottom(adj *gtk.Adjustment) bool {
+	return adj.Value() >= adj.Upper()-adj.PageSize()-bottomTolerance
+}
+
+func (ml *MessageList) scrollToEnd() {
+	adj := ml.ScrolledWindow.VAdjustment()
+	adj.SetValue(max(0, adj.Upper()-adj.PageSize()))
+}
+
+// ScrollToBottom pins the view to the newest message. It stays pinned while
+// rows are laid out or media loads, until the view is scrolled away.
+func (ml *MessageList) ScrollToBottom() {
+	ml.Trace("ScrollToBottom")
+	ml.stickToBottom = true
+	ml.layoutRepairs = 0
+	ml.scrollToEnd()
 }
 
 func (ml *MessageList) HighlightMessage(id string) {
@@ -394,6 +629,8 @@ func (ml *MessageList) ScrollToMessage(id string) {
 			_, destY, success := row.TranslateCoordinates(ml.ListBox, 0, 0)
 			if success && destY >= 0 {
 				adj := ml.ScrolledWindow.VAdjustment()
+				ml.Trace("pin released: jump to message %s", id)
+				ml.stickToBottom = false
 				adj.SetValue(destY)
 				ml.HighlightMessage(id)
 				return false
@@ -852,8 +1089,12 @@ func (ml *MessageList) scrollToKeyboardSelected(row *gtk.ListBoxRow) {
 			}
 
 			if destY < val {
+				ml.Trace("pin released: keyboard selection")
+				ml.stickToBottom = false
 				adj.SetValue(destY - 20)
 			} else if destY+h > val+pageSize {
+				ml.Trace("pin released: keyboard selection")
+				ml.stickToBottom = false
 				adj.SetValue(destY + h - pageSize + 20)
 			}
 			return false
